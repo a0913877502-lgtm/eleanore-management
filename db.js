@@ -59,38 +59,57 @@ const DB = (() => {
     el.style.color = color || '#666';
   }
 
-  // ── 載入 ──
+  // ── 登入驗證 ──
+  // 登入帳號 admin ↔ Supabase 帳號 admin@eleanore.local
+  const EMAIL_DOMAIN = '@eleanore.local';
+  const toEmail = u => String(u).trim().toLowerCase() + EMAIL_DOMAIN;
+  const client = () => (sb = sb || supabase.createClient(SUPA_URL, SUPA_KEY));
+
+  // 頁面載入時：若已登入過（session 還在），回傳帳號名稱
+  async function currentUsername() {
+    const { data } = await client().auth.getSession();
+    const email = data.session?.user?.email;
+    return email ? email.split('@')[0] : null;
+  }
+  async function signIn(username, password) {
+    const { error } = await client().auth.signInWithPassword({ email: toEmail(username), password });
+    if (error) throw new Error(/invalid/i.test(error.message) ? '帳號或密碼錯誤' : error.message);
+  }
+  async function signOut() {
+    ready = false;
+    try { await flush(true); } catch (e) {}
+    await client().removeAllChannels();
+    await client().auth.signOut();
+  }
+  // 管理者新增帳號：用獨立 client 註冊，不影響目前登入者
+  async function createLogin(username, password) {
+    const tmp = supabase.createClient(SUPA_URL, SUPA_KEY, { auth: { persistSession: false, autoRefreshToken: false, storageKey: 'signup-tmp' } });
+    const { error } = await tmp.auth.signUp({ email: toEmail(username), password });
+    if (error) throw new Error(/registered|exists/i.test(error.message) ? '這個帳號的登入資料已存在，請改用「重設密碼」' : error.message);
+  }
+  async function setPassword(username, password) {
+    const { error } = await client().rpc('admin_set_password', { target: username, new_password: password });
+    if (error) throw new Error(error.message);
+  }
+  async function changeMyPassword(password) {
+    const { error } = await client().auth.updateUser({ password });
+    if (error) throw new Error(/different/i.test(error.message) ? '新密碼不能跟舊密碼相同' : error.message);
+  }
+
+  // ── 載入（登入後） ──
   async function load() {
-    const btn = document.querySelector('.l-btn');
-    if (btn) { btn.disabled = true; btn.textContent = '資料載入中…'; }
-    try {
-      if (SUPA_URL.startsWith('PASTE')) throw new Error('尚未設定 Supabase');
-      sb = supabase.createClient(SUPA_URL, SUPA_KEY);
-      const rows = [];
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await sb.from('records').select('collection,id,pos,data').range(from, from + 999);
-        if (error) throw error;
-        rows.push(...data);
-        if (data.length < 1000) break;
-      }
-      if (rows.length === 0) {
-        // 第一次使用：把目前程式內的資料（含範例）上傳
-        takeSnapshot(true);
-        await flush(true);
-      } else {
-        apply(rows);
-        takeSnapshot(false);
-      }
-      ready = true;
-      subscribe();
-      status('☁️ 已連線', '#2e7d32');
-    } catch (e) {
-      console.error('[DB] 載入失敗', e);
-      status('⚠️ 雲端未連線，資料不會儲存', '#c62828');
-      alert('無法連線資料庫：' + (e.message || e) + '\n\n目前的修改不會被儲存，請稍後重新整理。');
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '登 入'; }
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client().from('records').select('collection,id,pos,data').range(from, from + 999);
+      if (error) throw error;
+      rows.push(...data);
+      if (data.length < 1000) break;
     }
+    apply(rows);
+    takeSnapshot(false);
+    ready = true;
+    subscribe();
+    status('☁️ 已連線', '#2e7d32');
   }
 
   function apply(rows) {
@@ -98,6 +117,7 @@ const DB = (() => {
     rows.forEach(r => (byCol[r.collection] = byCol[r.collection] || []).push(r));
     Object.keys(COLS).forEach(col => {
       const list = (byCol[col] || []).sort((a, b) => a.pos - b.pos).map(r => r.data);
+      if (col === 'users') list.forEach(u => delete u.password); // 密碼不存在資料表
       COLS[col][1](list);
     });
     (byCol._state || []).forEach(r => { if (STATE[r.id]) STATE[r.id][1](r.data); });
@@ -240,7 +260,5 @@ const DB = (() => {
   setInterval(() => ready && flush(), 5000);
   window.addEventListener('beforeunload', e => { if (dirty || saving) { flush(); e.preventDefault(); e.returnValue = ''; } });
 
-  return { load, flush, status };
+  return { load, flush, status, currentUsername, signIn, signOut, createLogin, setPassword, changeMyPassword };
 })();
-
-window.addEventListener('DOMContentLoaded', () => DB.load());

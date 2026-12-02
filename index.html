@@ -243,7 +243,6 @@ tbody td{padding:7px 10px;vertical-align:middle}
     <div class="lf"><label>密碼</label><input type="password" id="li-p" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()"></div>
     <button class="l-btn" onclick="doLogin()">登 入</button>
     <div class="l-err" id="li-err"></div>
-    <div class="l-hint"><strong style="color:var(--blue)">管理者：</strong>admin / 123　　<strong>員工：</strong>user1 / 123　|　user2 / 123</div>
   </div>
 </div>
 
@@ -294,7 +293,7 @@ tbody td{padding:7px 10px;vertical-align:middle}
   </nav>
   <div class="sb-bot">
     <div class="sb-dt" id="sb-dt"></div>
-    <button class="sb-btn" onclick="quickSwitch()">切換帳號</button>
+    <button class="sb-btn" onclick="changeMyPW()">修改密碼</button>
     <button class="sb-btn danger" onclick="doLogout()">登出</button>
   </div>
 </aside>
@@ -1311,9 +1310,9 @@ tbody td{padding:7px 10px;vertical-align:middle}
 
 // ══ DATA ══
 let USERS=[
-  {username:'admin',password:'123',name:'系統管理員',role:'admin',dept:'管理部',perms:{finance_overview:true,finance_ledger:true,finance_salary:true}},
-  {username:'user1',password:'123',name:'王小明',role:'user',dept:'行銷設計',perms:{finance_overview:true,finance_ledger:false,finance_salary:true}},
-  {username:'user2',password:'123',name:'李美麗',role:'user',dept:'美容部',perms:{finance_overview:false,finance_ledger:false,finance_salary:false}},
+  {username:'admin',name:'系統管理員',role:'admin',dept:'管理部',perms:{finance_overview:true,finance_ledger:true,finance_salary:true}},
+  {username:'user1',name:'王小明',role:'user',dept:'行銷設計',perms:{finance_overview:true,finance_ledger:false,finance_salary:true}},
+  {username:'user2',name:'李美麗',role:'user',dept:'美容部',perms:{finance_overview:false,finance_ledger:false,finance_salary:false}},
 ];
 let CU=null;
 const today=new Date().toISOString().split('T')[0];
@@ -1407,14 +1406,31 @@ function closePanel(){
 }
 
 // ══ AUTH ══
-function doLogin(){
-  const u=$i('li-u').value.trim(),p=$i('li-p').value;
-  const f=USERS.find(x=>x.username===u&&x.password===p);
-  if(!f){$i('li-err').textContent='帳號或密碼錯誤';return;}
-  if(f.disabled){$i('li-err').textContent='此帳號已停用';return;}
+async function doLogin(){
+  const u=$i('li-u').value.trim().toLowerCase(),p=$i('li-p').value;
+  if(!u||!p){$i('li-err').textContent='請輸入帳號和密碼';return;}
+  const btn=document.querySelector('.l-btn');btn.disabled=true;btn.textContent='登入中…';$i('li-err').textContent='';
+  try{await DB.signIn(u,p);await enterApp(u);}
+  catch(e){console.error(e);$i('li-err').textContent=e.message||'登入失敗';}
+  finally{btn.disabled=false;btn.textContent='登 入';}
+}
+async function enterApp(username){
+  await DB.load();
+  const f=USERS.find(x=>x.username===username);
+  if(!f||f.disabled){await DB.signOut();throw new Error('此帳號已停用，或尚未在「用戶管理」建立');}
   CU=f;$i('li-err').textContent='';
   $i('login-screen').style.display='none';$i('app').style.display='block';
   initApp();
+}
+async function restoreSession(){
+  try{const u=await DB.currentUsername();if(u)await enterApp(u);}
+  catch(e){console.error(e);$i('li-err').textContent=e.message||'自動登入失敗，請重新登入';}
+}
+async function changeMyPW(){
+  const np=prompt('請輸入新密碼（至少 6 碼）：');if(!np)return;
+  if(np.length<6){toast('密碼至少 6 碼','⚠️');return;}
+  if(prompt('請再輸入一次新密碼：')!==np){toast('兩次輸入的密碼不一致','⚠️');return;}
+  try{await DB.changeMyPassword(np);toast('密碼已更新','🔑');}catch(e){toast(e.message,'⚠️');}
 }
 function quickSwitch(){
   const existing=document.getElementById('sw-popup');
@@ -1452,7 +1468,7 @@ function doSwitch(username){
   initApp();
   toast(`已切換至 ${CU.name} (${u.role==='admin'?'管理者':'員工'})`,'✅');
 }
-function doLogout(){CU=null;$i('app').style.display='none';$i('login-screen').style.display='flex';$i('li-u').value='';$i('li-p').value='';}
+async function doLogout(){try{await DB.signOut();}catch(e){console.error(e);}location.reload();}
 function initApp(){
   const now=new Date();
   $i('sb-dt').textContent=now.toLocaleDateString('zh-TW',{month:'long',day:'numeric',weekday:'short'});
@@ -2150,7 +2166,7 @@ function openUM(username){
   $i('um-sb').textContent=u?'儲存變更':'新增使用者';
   $i('um-ph').style.display=u?'block':'none';
   $i('um-nm').value=u?u.name:'';$i('um-dp').value=u?u.dept||'行銷設計':'行銷設計';
-  $i('um-un').value=u?u.username:'';$i('um-rl').value=u?u.role:'user';
+  $i('um-un').value=u?u.username:'';$i('um-un').readOnly=!!u;$i('um-un').title=u?'帳號建立後不能修改':'';$i('um-rl').value=u?u.role:'user';
   $i('um-pw').value='';$i('um-pw2').value='';
   $i('um-tel').value=u?u.phone||'':'';$i('um-em').value=u?u.email||'':'';
   $i('um-nt').value=u?u.note||'':'';$i('um-dis').checked=u?!!u.disabled:false;
@@ -2160,26 +2176,30 @@ function openUM(username){
   if($i('um-p-fs'))$i('um-p-fs').checked=!!p.finance_salary;
   openModal('us-m');
 }
-function submitUS(){
-  const name=$i('um-nm').value.trim(),uname=$i('um-un').value.trim();
+async function submitUS(){
+  const name=$i('um-nm').value.trim(),uname=$i('um-un').value.trim().toLowerCase();
   const pw=$i('um-pw').value,pw2=$i('um-pw2').value;
   if(!name||!uname){toast('請填寫姓名和帳號','⚠️');return;}
   if(eUId){
     const i=USERS.findIndex(x=>x.username===eUId);if(i===-1)return;
-    if(pw){if(pw!==pw2){toast('密碼不一致','⚠️');return;}if(pw.length<4){toast('密碼至少4碼','⚠️');return;}USERS[i].password=pw;}
-    if(uname!==eUId&&USERS.find(x=>x.username===uname)){toast('帳號已存在','⚠️');return;}
-    USERS[i]={...USERS[i],username:uname,name,role:$i('um-rl').value,dept:$i('um-dp').value,phone:$i('um-tel').value,email:$i('um-em').value,note:$i('um-nt').value,disabled:$i('um-dis').checked,perms:{finance_overview:!!$i('um-p-fo')?.checked,finance_ledger:!!$i('um-p-fl')?.checked,finance_salary:!!$i('um-p-fs')?.checked}};
+    if(pw){if(pw!==pw2){toast('密碼不一致','⚠️');return;}if(pw.length<6){toast('密碼至少6碼','⚠️');return;}
+      try{await DB.setPassword(eUId,pw);}catch(e){toast('密碼更新失敗：'+e.message,'⚠️');return;}}
+    USERS[i]={...USERS[i],username:eUId,name,role:$i('um-rl').value,dept:$i('um-dp').value,phone:$i('um-tel').value,email:$i('um-em').value,note:$i('um-nt').value,disabled:$i('um-dis').checked,perms:{finance_overview:!!$i('um-p-fo')?.checked,finance_ledger:!!$i('um-p-fl')?.checked,finance_salary:!!$i('um-p-fs')?.checked}};
     toast(`「${name}」已更新`);
   }else{
     if(USERS.find(x=>x.username===uname)){toast('帳號已存在','⚠️');return;}
-    if(!pw||pw!==pw2){toast('請設定並確認密碼','⚠️');return;}if(pw.length<4){toast('密碼至少4碼','⚠️');return;}
-    USERS.push({username:uname,password:pw,name,role:$i('um-rl').value,dept:$i('um-dp').value,phone:$i('um-tel').value,email:$i('um-em').value,note:$i('um-nt').value,disabled:$i('um-dis').checked,perms:{finance_overview:!!$i('um-p-fo')?.checked,finance_ledger:!!$i('um-p-fl')?.checked,finance_salary:!!$i('um-p-fs')?.checked}});
+    if(!/^[a-z0-9._-]+$/.test(uname)){toast('帳號只能用英文小寫、數字和 . _ -','⚠️');return;}
+    if(!pw||pw!==pw2){toast('請設定並確認密碼','⚠️');return;}if(pw.length<6){toast('密碼至少6碼','⚠️');return;}
+    const btn=$i('um-sb');btn.disabled=true;
+    try{await DB.createLogin(uname,pw);}catch(e){toast('建立登入帳號失敗：'+e.message,'⚠️');btn.disabled=false;return;}
+    btn.disabled=false;
+    USERS.push({username:uname,name,role:$i('um-rl').value,dept:$i('um-dp').value,phone:$i('um-tel').value,email:$i('um-em').value,note:$i('um-nt').value,disabled:$i('um-dis').checked,perms:{finance_overview:!!$i('um-p-fo')?.checked,finance_ledger:!!$i('um-p-fl')?.checked,finance_salary:!!$i('um-p-fs')?.checked}});
     toast(`「${name}」已新增`,'✅');
   }
   eUId=null;closeModal('us-m');renderUS();
 }
 function toggleDis(username){const u=USERS.find(x=>x.username===username);if(!u||username==='admin')return;u.disabled=!u.disabled;renderUS();toast(u.disabled?`「${u.name}」已停用`:`「${u.name}」已啟用`);}
-function resetPW(username){const u=USERS.find(x=>x.username===username);if(!u)return;const np=prompt(`重設「${u.name}」密碼（至少4碼）：`);if(!np)return;if(np.length<4){toast('密碼至少4碼','⚠️');return;}u.password=np;toast(`密碼已重設`,'🔑');}
+async function resetPW(username){const u=USERS.find(x=>x.username===username);if(!u)return;const np=prompt(`重設「${u.name}」密碼（至少6碼）：`);if(!np)return;if(np.length<6){toast('密碼至少6碼','⚠️');return;}try{await DB.setPassword(username,np);toast('密碼已重設','🔑');}catch(e){toast('重設失敗：'+e.message,'⚠️');}}
 function delUS(username){const u=USERS.find(x=>x.username===username);if(!u||username==='admin'||(CU&&username===CU.username))return;if(!confirm(`確定刪除「${u.name}」？`))return;USERS.splice(USERS.indexOf(u),1);renderUS();toast('已刪除','🗑️');}
 function renderUS(){
   const q=($i('us-srch')?.value||'').toLowerCase();
@@ -3651,4 +3671,5 @@ window.addEventListener('DOMContentLoaded',function(){
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/dist/umd/supabase.min.js"></script>
 <script src="db.js"></script>
+<script>restoreSession();</script>
 </div></div></body></html>
