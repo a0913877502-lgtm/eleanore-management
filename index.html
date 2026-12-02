@@ -323,6 +323,16 @@ tbody td{padding:7px 10px;vertical-align:middle}
     <div id="home-role-badge" style="font-size:11px;padding:5px 12px;border-radius:20px;font-weight:600"></div>
   </div>
   <div class="sr" id="home-stats"></div>
+  <div class="card" id="home-task-card">
+    <div class="chd">
+      <span>✅ 我的待辦 <span id="home-task-b"></span></span>
+      <div style="display:flex;gap:6px;margin-left:auto;align-items:center">
+        <select id="home-task-who" onchange="renderMyTasks()" style="font-size:11px;padding:3px 6px;border:1px solid var(--border);border-radius:5px;display:none"></select>
+        <button class="btn btn-xs btn-blue" onclick="openTaskM()">＋ 新增待辦</button>
+      </div>
+    </div>
+    <div class="cbd" id="home-tasks" style="padding-top:2px;padding-bottom:8px"></div>
+  </div>
   <div class="card" style="margin-top:0">
     <div class="chd">
       行事曆
@@ -1087,7 +1097,7 @@ tbody td{padding:7px 10px;vertical-align:middle}
         <div class="fg"><label>會議日期</label><input type="date" id="mt-dt"></div>
         <div class="fg"><label>會議時間</label><input type="time" id="mt-time"></div>
         <div class="fg"><label>會議類型</label>
-          <select id="mt-type">
+          <select id="mt-type" onchange="onMtgTypeChange()">
             <option>例行週會</option><option>部門會議</option><option>專案會議</option>
             <option>客戶會議</option><option>臨時會議</option><option>線上會議</option>
           </select>
@@ -1102,6 +1112,7 @@ tbody td{padding:7px 10px;vertical-align:middle}
         <div class="fg"><label>記錄人</label><input type="text" id="mt-recorder"></div>
       </div>
       <div class="fg" style="margin-bottom:11px"><label>出席人員（逗號分隔）</label><input type="text" id="mt-attend"></div>
+      <div id="mt-open-tasks"></div>
       <div class="fg" style="margin-bottom:11px"><label>會議議程</label><textarea id="mt-agenda" style="min-height:65px" placeholder="依序列出討論議題..."></textarea></div>
       <div class="fg" style="margin-bottom:11px"><label>會議紀要 / 討論內容</label><textarea id="mt-notes" style="min-height:85px" placeholder="重要討論內容、達成共識..."></textarea></div>
       <div class="fg" style="margin-bottom:11px">
@@ -1109,8 +1120,9 @@ tbody td{padding:7px 10px;vertical-align:middle}
         <textarea id="mt-decisions" style="min-height:65px" placeholder="例：&#10;確認Q3預算方案&#10;下週提交企劃書"></textarea>
       </div>
       <div class="fg" style="margin-bottom:11px">
-        <label>待辦事項（每行：事項｜負責人｜截止日）</label>
-        <textarea id="mt-todos" style="min-height:75px" placeholder="例：&#10;準備簡報｜王小明｜2025-08-01&#10;聯絡廠商｜李美麗｜2025-08-05"></textarea>
+        <label>待辦事項（指派後會出現在負責人的「我的待辦」）</label>
+        <div id="mt-todo-rows"></div>
+        <button type="button" class="btn btn-xs btn-outline" onclick="addMtgTodoRow()">＋ 新增一項待辦</button>
       </div>
       <div class="fg"><label>備註</label><textarea id="mt-remark" style="min-height:45px"></textarea></div>
     </div>
@@ -1498,6 +1510,7 @@ function initApp(){
   if(mobAv){mobAv.textContent=CU.name[0];mobAv.style.background=isAdmin()?'var(--gold-dark)':'var(--blue)';}
   const mobSub=$i('mob-hd-sub');
   if(mobSub)mobSub.textContent=CU.name+' · '+(isAdmin()?'管理者':CU.dept||'員工');
+  migrateMtgTodos();
   renderAll();gp(0);
 }
 function renderAll(){renderPJ();renderDiary();renderPur();renderMtg();renderEQ();renderRP();renderVD();renderUS();renderCLR('hq');renderCLR('st');updateBadges();if($i('cal-grid'))renderCal();updateFinNav();}
@@ -1530,6 +1543,7 @@ function gp(n){
 
 // ══ HOME ══
 function renderHome(){
+  renderMyTasks();
   const h=new Date().getHours();
   $i('home-greet').textContent=`${h<12?'早安':h<18?'午安':'晚安'}，${CU.name}！${new Date().toLocaleDateString('zh-TW',{year:'numeric',month:'long',day:'numeric',weekday:'long'})}`;
   const rb=$i('home-role-badge');
@@ -2367,9 +2381,11 @@ function openMM(id){
   $i('mt-agenda').value=m?m.agenda:'';
   $i('mt-notes').value=m?m.notes:'';
   $i('mt-decisions').value=m?m.decisions:'';
-  $i('mt-todos').value=m?m.todos:'';
   $i('mt-remark').value=m?m.remark:'';
+  if(!m){$i('mt-attend').value=activeNames().join(',');if($i('mt-type').value==='例行週會')$i('mt-agenda').value=WEEKLY_AGENDA;}
+  renderMtgTodoRows(m);
   openModal('mt-m');
+  renderMtgOpenTasks();
 }
 
 function submitMtg(){
@@ -2386,35 +2402,31 @@ function submitMtg(){
     agenda:$i('mt-agenda').value,
     notes:$i('mt-notes').value,
     decisions:$i('mt-decisions').value,
-    todos:$i('mt-todos').value,
-    todoStatus:existing?existing.todoStatus:{},
+    todos:'',todosMigrated:true,
     remark:$i('mt-remark').value,
   };
+  syncMtgTodos(d);
   if(eMtgId){const i=meetings.findIndex(x=>x.id===eMtgId);if(i>-1)meetings[i]=d;toast('會議記錄已更新');}
-  else{meetings.unshift(d);toast('會議記錄已新增','✅');}
-  eMtgId=null;closeModal('mt-m');renderMtg();
+  else{meetings.unshift(d);const n=mtgTasks(d.id).length;toast(n?`會議記錄已新增，${n} 項待辦已派給負責人`:'會議記錄已新增','✅');}
+  eMtgId=null;closeModal('mt-m');renderMtg();renderMyTasks();
 }
 
 function delMtg(id){
   const m=meetings.find(x=>x.id===id);
   if(!m||!confirm('確定刪除「'+m.title+'」？'))return;
   meetings.splice(meetings.findIndex(x=>x.id===id),1);
-  closePanel();renderMtg();toast('已刪除','🗑️');
+  for(let i=tasks.length-1;i>=0;i--){const t=tasks[i];if(t.src&&t.src.type==='meeting'&&String(t.src.id)===String(id))tasks.splice(i,1);}
+  closePanel();renderMtg();renderMyTasks();toast('已刪除','🗑️');
 }
 
-function toggleTodo(mtgId,idx){
-  const m=meetings.find(x=>x.id===mtgId);if(!m)return;
-  m.todoStatus[idx]=!m.todoStatus[idx];
-  renderMtg();
-  // If panel is open, re-render it
-  if($i('detail-panel').classList.contains('open'))showMtgPanel(mtgId);
-}
+function toggleTodo(mtgId,idx){const t=mtgTasks(mtgId)[idx];if(t)toggleTask(t.id);}
 
 function showMtgPanel(id){
   const m=meetings.find(x=>x.id===id);if(!m)return;
+  curMtgPanelId=id;
   const typeColor={'例行週會':'bb','部門會議':'bgn','專案會議':'bp','客戶會議':'bo','臨時會議':'br','線上會議':'bgy'};
-  const todos=m.todos?m.todos.split('\n').filter(Boolean):[];
-  const todoDone=todos.filter((_,i)=>m.todoStatus&&m.todoStatus[i]).length;
+  const todos=mtgTasks(m.id).sort(taskSort);
+  const todoDone=todos.filter(t=>t.status==='done').length;
   const decisions=m.decisions?m.decisions.split('\n').filter(Boolean):[];
   const attendList=m.attendees?m.attendees.split(',').map(a=>a.trim()).filter(Boolean):[];
 
@@ -2437,18 +2449,7 @@ function showMtgPanel(id){
     ${decisions.length?`<div class="dp-sec"><div class="dp-sec-title">決議事項 (${decisions.length} 項)</div>${decisions.map(d=>`<div style="display:flex;align-items:flex-start;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)"><span style="width:18px;height:18px;border-radius:50%;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;flex-shrink:0;margin-top:1px">決</span><span style="font-size:12px;color:var(--text)">${d}</span></div>`).join('')}</div>`:''}
     ${todos.length?`<div class="dp-sec"><div class="dp-sec-title">待辦事項 (${todoDone}/${todos.length} 完成)</div>
       <div style="margin-bottom:6px;height:5px;background:var(--border);border-radius:2px;overflow:hidden"><div style="height:100%;width:${todos.length?Math.round(todoDone/todos.length*100):0}%;background:var(--success);border-radius:2px;transition:width .3s"></div></div>
-      ${todos.map((t,i)=>{
-        const parts=t.split('｜');
-        const task=parts[0]||t, owner=parts[1]||'', due=parts[2]||'';
-        const done=m.todoStatus&&m.todoStatus[i];
-        return `<div style="display:flex;align-items:flex-start;gap:9px;padding:8px 0;border-bottom:1px solid var(--border);cursor:pointer" onclick="toggleTodo(${m.id},${i})">
-          <div class="ms-check${done?' done':''}" id="todo-${m.id}-${i}"></div>
-          <div style="flex:1">
-            <div style="font-size:12px;color:var(--text);${done?'text-decoration:line-through;color:var(--text3)':''}">${task}</div>
-            <div style="font-size:10px;color:var(--text3);margin-top:2px">${owner?'負責：'+owner:''}${due?' · 截止：'+due:''}</div>
-          </div>
-        </div>`;
-      }).join('')}
+      ${todos.map(t=>taskRow(t,{showSrc:false})).join('')}
     </div>`:''}
     ${m.remark?`<div class="dp-sec"><div class="dp-sec-title">備註</div><div style="font-size:12px;color:var(--text2)">${m.remark}</div></div>`:''}
   `;
@@ -2464,7 +2465,7 @@ function renderMtg(){
   const q=($i('mt-srch')?.value||'').toLowerCase();
   const list=meetings.filter(m=>(!q||m.title.toLowerCase().includes(q)||m.attendees.toLowerCase().includes(q)||(m.notes||'').toLowerCase().includes(q))&&(!mtgTypeFilter||m.type===mtgTypeFilter));
   const thisMonth=today.slice(0,7);
-  const allTodos=meetings.flatMap(m=>m.todos?m.todos.split('\n').filter(Boolean).map((_,i)=>({mtgId:m.id,idx:i,done:m.todoStatus&&m.todoStatus[i]})):[]);
+  const allTodos=tasks.filter(t=>t.src&&t.src.type==='meeting').map(t=>({done:t.status==='done'}));
   $i('mt-tot').textContent=meetings.length;
   $i('mt-todo').textContent=allTodos.filter(t=>!t.done).length;
   $i('mt-done').textContent=allTodos.filter(t=>t.done).length;
@@ -2477,8 +2478,8 @@ function renderMtg(){
     $i('mt-list').innerHTML='<div class="empty"><p>尚無符合的會議記錄</p></div>';return;
   }
   $i('mt-list').innerHTML=list.map(m=>{
-    const todos=m.todos?m.todos.split('\n').filter(Boolean):[];
-    const todoDone=todos.filter((_,i)=>m.todoStatus&&m.todoStatus[i]).length;
+    const todos=mtgTasks(m.id);
+    const todoDone=todos.filter(t=>t.status==='done').length;
     const decisions=m.decisions?m.decisions.split('\n').filter(Boolean):[];
     const attendList=m.attendees?m.attendees.split(',').map(a=>a.trim()).filter(Boolean):[];
     const tc=typeColor[m.type]||'bgy';
@@ -3670,6 +3671,7 @@ window.addEventListener('DOMContentLoaded',function(){
 });
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/dist/umd/supabase.min.js"></script>
+<script src="tasks.js"></script>
 <script src="db.js"></script>
 <script>restoreSession();</script>
 </div></div></body></html>

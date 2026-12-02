@@ -24,6 +24,7 @@ const DB = (() => {
     orders:        [() => orders,        v => orders = v],
     followups:     [() => followups,     v => followups = v],
     targets:       [() => targets,       v => targets = v],
+    tasks:         [() => tasks,         v => tasks = v],
   };
   // 整包存的狀態
   const STATE = {
